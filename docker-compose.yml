@@ -1,0 +1,47 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    container_name: troupe-db
+    restart: always
+    environment:
+      POSTGRES_USER: troupe_user
+      POSTGRES_PASSWORD: troupe_secure_password_2026!
+      POSTGRES_DB: troupe
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+  backend:
+    build: ./backend
+    container_name: troupe-backend
+    restart: always
+    ports:
+      - "5000:5000"
+    environment:
+      PORT: 5000
+      DATABASE_URL: postgresql://troupe_user:troupe_secure_password_2026!@db:5432/troupe
+      NODE_ENV: production
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GEMINI_MODEL: gemini-3.5-flash
+      JWT_SECRET: ${JWT_SECRET}
+      CLIENT_URL: "*"  # Nginx handles routing directly
+    depends_on:
+      - db
+    volumes:
+      - uploads:/app/uploads
+
+  frontend:
+    build: ./frontend
+    container_name: troupe-frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  uploads:
