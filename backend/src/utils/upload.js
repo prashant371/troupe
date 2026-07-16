@@ -5,11 +5,9 @@ import { fileURLToPath } from "url";
 import { v4 as uuidv4 } from "uuid";
  
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Use persistent disk in production (Render), local folder in dev.
-const uploadsDir = process.env.NODE_ENV === "production"
-  ? "/data/uploads"
-  : path.join(__dirname, "..", "..", "uploads");
+const uploadsDir = path.join(__dirname, "..", "..", "uploads");
 if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
 
  
 const storage = multer.diskStorage({
