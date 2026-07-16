@@ -1,0 +1,37 @@
+# Dependencies
+node_modules/
+
+# Environment variables (NEVER commit your real keys!)
+.env
+!.env.example
+
+# SQLite database files (contains user data, don't commit)
+*.db
+*.db-shm
+*.db-wal
+data/
+
+# Uploaded files (user avatars, regenerated at runtime)
+uploads/
+
+# Build output
+dist/
+build/
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+
+# Test utility scripts (not needed in production)
+verify-backend.js
+test-e2e.js
+test-gemini-connection.js
+list-models.js
