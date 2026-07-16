@@ -1,147 +1,183 @@
 import { Router } from "express";
-import db from "../db.js";
+import pool from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
 import { generateCharacterReply } from "../utils/geminiClient.js";
 import { buildSystemPrompt } from "../utils/promptBuilder.js";
- 
+
 const router = Router();
- 
-function loadConversation(id, userId) {
-  const conversation = db.prepare("SELECT * FROM conversations WHERE id = ?").get(id);
+
+async function loadConversation(id, userId) {
+  const result = await pool.query("SELECT * FROM conversations WHERE id = $1", [id]);
+  const conversation = result.rows[0];
   if (!conversation || conversation.user_id !== userId) return null;
   return conversation;
 }
- 
+
+async function withContext(conversation) {
+  const charResult = await pool.query(
+    "SELECT id, name, avatar_url FROM characters WHERE id = $1",
+    [conversation.character_id]
+  );
+  const character = charResult.rows[0];
+
+  const persona = conversation.persona_id
+    ? (await pool.query("SELECT id, name, avatar_url FROM personas WHERE id = $1", [conversation.persona_id])).rows[0]
+    : null;
+
+  const scene = conversation.scene_id
+    ? (await pool.query("SELECT id, title FROM scenes WHERE id = $1", [conversation.scene_id])).rows[0]
+    : null;
+
+  return { ...conversation, character, persona, scene };
+}
+
 // GET /api/conversations - list mine, most recently updated first
-router.get("/", requireAuth, (req, res) => {
-  const rows = db
-    .prepare(
+router.get("/", requireAuth, async (req, res) => {
+  try {
+    const result = await pool.query(
       `SELECT conversations.*, characters.name AS character_name, characters.avatar_url AS character_avatar
        FROM conversations
        JOIN characters ON characters.id = conversations.character_id
-       WHERE conversations.user_id = ?
-       ORDER BY conversations.updated_at DESC`
-    )
-    .all(req.user.id);
-  res.json({ conversations: rows });
-});
- 
-// POST /api/conversations - start a new conversation with a character
-router.post("/", requireAuth, (req, res) => {
-  const { characterId, personaId, sceneId } = req.body;
-  const character = db.prepare("SELECT * FROM characters WHERE id = ?").get(characterId);
-  if (!character) return res.status(404).json({ error: "Character not found." });
-  if (character.visibility === "private" && character.owner_id !== req.user.id) {
-    return res.status(403).json({ error: "This character is private." });
-  }
- 
-  const result = db
-    .prepare(
-      "INSERT INTO conversations (user_id, character_id, persona_id, scene_id) VALUES (?, ?, ?, ?)"
-    )
-    .run(req.user.id, characterId, personaId || null, sceneId || null);
- 
-  const conversation = db.prepare("SELECT * FROM conversations WHERE id = ?").get(result.lastInsertRowid);
- 
-  if (character.greeting && character.greeting.trim()) {
-    db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'character', ?)").run(
-      conversation.id,
-      character.greeting
+       WHERE conversations.user_id = $1
+       ORDER BY conversations.updated_at DESC`,
+      [req.user.id]
     );
+    res.json({ conversations: result.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch conversations." });
   }
- 
-  const messages = db
-    .prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC")
-    .all(conversation.id);
- 
-  res.status(201).json({ conversation: withContext(conversation), messages });
 });
- 
-function withContext(conversation) {
-  const character = db
-    .prepare("SELECT id, name, avatar_url FROM characters WHERE id = ?")
-    .get(conversation.character_id);
-  const persona = conversation.persona_id
-    ? db.prepare("SELECT id, name, avatar_url FROM personas WHERE id = ?").get(conversation.persona_id)
-    : null;
-  const scene = conversation.scene_id
-    ? db.prepare("SELECT id, title FROM scenes WHERE id = ?").get(conversation.scene_id)
-    : null;
-  return { ...conversation, character, persona, scene };
-}
- 
-router.get("/:id/messages", requireAuth, (req, res) => {
-  const conversation = loadConversation(req.params.id, req.user.id);
-  if (!conversation) return res.status(404).json({ error: "Conversation not found." });
- 
-  const messages = db
-    .prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC")
-    .all(conversation.id);
-  res.json({ conversation: withContext(conversation), messages });
+
+// POST /api/conversations - start a new conversation with a character
+router.post("/", requireAuth, async (req, res) => {
+  const { characterId, personaId, sceneId } = req.body;
+
+  try {
+    const charResult = await pool.query("SELECT * FROM characters WHERE id = $1", [characterId]);
+    const character = charResult.rows[0];
+    if (!character) return res.status(404).json({ error: "Character not found." });
+    if (character.visibility === "private" && character.owner_id !== req.user.id) {
+      return res.status(403).json({ error: "This character is private." });
+    }
+
+    const convResult = await pool.query(
+      "INSERT INTO conversations (user_id, character_id, persona_id, scene_id) VALUES ($1, $2, $3, $4) RETURNING *",
+      [req.user.id, characterId, personaId || null, sceneId || null]
+    );
+    const conversation = convResult.rows[0];
+
+    if (character.greeting && character.greeting.trim()) {
+      await pool.query(
+        "INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'character', $2)",
+        [conversation.id, character.greeting]
+      );
+    }
+
+    const messagesResult = await pool.query(
+      "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id ASC",
+      [conversation.id]
+    );
+
+    res.status(201).json({ conversation: await withContext(conversation), messages: messagesResult.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to start conversation." });
+  }
 });
- 
+
+router.get("/:id/messages", requireAuth, async (req, res) => {
+  try {
+    const conversation = await loadConversation(req.params.id, req.user.id);
+    if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+
+    const result = await pool.query(
+      "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id ASC",
+      [conversation.id]
+    );
+    res.json({ conversation: await withContext(conversation), messages: result.rows });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to fetch messages." });
+  }
+});
+
 // POST /api/conversations/:id/messages - send a message and get the character's reply
 router.post("/:id/messages", requireAuth, async (req, res) => {
-  const conversation = loadConversation(req.params.id, req.user.id);
-  if (!conversation) return res.status(404).json({ error: "Conversation not found." });
- 
-  const { content } = req.body;
-  if (!content || !content.trim()) {
-    return res.status(400).json({ error: "Message can't be empty." });
-  }
- 
-  const character = db.prepare("SELECT * FROM characters WHERE id = ?").get(conversation.character_id);
-  const persona = conversation.persona_id
-    ? db.prepare("SELECT * FROM personas WHERE id = ?").get(conversation.persona_id)
-    : null;
-  const scene = conversation.scene_id
-    ? db.prepare("SELECT id, title, description FROM scenes WHERE id = ?").get(conversation.scene_id)
-    : null;
- 
-  db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'user', ?)").run(
-    conversation.id,
-    content.trim()
-  );
- 
-  let history = db
-    .prepare("SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id ASC")
-    .all(conversation.id);
- 
-  // Chat APIs expect conversation history to start with role 'user'. If this
-  // conversation opened with an auto-inserted character greeting, drop everything
-  // before the user's first message — the greeting is still passed via the system
-  // prompt below so the character doesn't lose that context.
-  const firstUserIndex = history.findIndex((m) => m.role === "user");
-  if (firstUserIndex > 0) history = history.slice(firstUserIndex);
- 
   try {
+    const conversation = await loadConversation(req.params.id, req.user.id);
+    if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+
+    const { content } = req.body;
+    if (!content || !content.trim()) {
+      return res.status(400).json({ error: "Message can't be empty." });
+    }
+
+    const charResult = await pool.query("SELECT * FROM characters WHERE id = $1", [conversation.character_id]);
+    const character = charResult.rows[0];
+
+    const persona = conversation.persona_id
+      ? (await pool.query("SELECT * FROM personas WHERE id = $1", [conversation.persona_id])).rows[0]
+      : null;
+
+    const scene = conversation.scene_id
+      ? (await pool.query("SELECT id, title, description FROM scenes WHERE id = $1", [conversation.scene_id])).rows[0]
+      : null;
+
+    // Save user message
+    await pool.query(
+      "INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'user', $2)",
+      [conversation.id, content.trim()]
+    );
+
+    // Build history for Gemini
+    let historyResult = await pool.query(
+      "SELECT role, content FROM messages WHERE conversation_id = $1 ORDER BY id ASC",
+      [conversation.id]
+    );
+    let history = historyResult.rows;
+
+    // Drop everything before first user message (character greeting handled via system prompt)
+    const firstUserIndex = history.findIndex((m) => m.role === "user");
+    if (firstUserIndex > 0) history = history.slice(firstUserIndex);
+
     const systemPrompt = buildSystemPrompt({ character, persona, scene });
     const reply = await generateCharacterReply(systemPrompt, history);
- 
-    db.prepare("INSERT INTO messages (conversation_id, role, content) VALUES (?, 'character', ?)").run(
-      conversation.id,
-      reply
+
+    // Save character reply
+    await pool.query(
+      "INSERT INTO messages (conversation_id, role, content) VALUES ($1, 'character', $2)",
+      [conversation.id, reply]
     );
-    db.prepare("UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(conversation.id);
- 
-    const messages = db
-      .prepare("SELECT * FROM messages WHERE conversation_id = ? ORDER BY id ASC")
-      .all(conversation.id);
-    res.json({ messages });
+    await pool.query(
+      "UPDATE conversations SET updated_at = NOW() WHERE id = $1",
+      [conversation.id]
+    );
+
+    const messagesResult = await pool.query(
+      "SELECT * FROM messages WHERE conversation_id = $1 ORDER BY id ASC",
+      [conversation.id]
+    );
+    res.json({ messages: messagesResult.rows });
   } catch (err) {
-    // Log everything server-side, including whatever Gemini sent back.
     console.error("Gemini API error:", err);
- 
     const detail = err?.message || "Unknown error";
     res.status(502).json({
       error: `The character couldn't respond right now (${detail}).`,
     });
   }
 });
-router.delete("/:id", requireAuth, (req, res) => {
-const conversation = loadConversation(req.params.id, req.user.id);
-if (!conversation) return res.status(404).json({ error: "Conversation not found." });
-db.prepare("DELETE FROM conversations WHERE id = ?").run(conversation.id);
-res.status(204).end();
+
+router.delete("/:id", requireAuth, async (req, res) => {
+  try {
+    const conversation = await loadConversation(req.params.id, req.user.id);
+    if (!conversation) return res.status(404).json({ error: "Conversation not found." });
+    await pool.query("DELETE FROM conversations WHERE id = $1", [conversation.id]);
+    res.status(204).end();
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Failed to delete conversation." });
+  }
 });
+
 export default router;
