@@ -5,8 +5,13 @@ const { Pool } = pg;
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === "production" ? { rejectUnauthorized: false } : false,
+  // Enable SSL only for external cloud databases like Render.com.
+  // Local Docker Compose database running in the same container network does not support SSL.
+  ssl: process.env.DATABASE_URL && process.env.DATABASE_URL.includes("render.com")
+    ? { rejectUnauthorized: false }
+    : false,
 });
+
 
 // Initialize tables on startup
 async function initDB() {
